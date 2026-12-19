@@ -124,3 +124,37 @@ func TestHandler(t *testing.T) {
 		})
 	}
 }
+
+// A client that hangs up gets 499 (not a 5xx, so it cannot burn the
+// availability SLO); a server-side publish timeout stays 503 + Retry-After.
+func TestPublishCancellation(t *testing.T) {
+	tests := []struct {
+		name         string
+		clientGone   bool
+		pubErr       error
+		want         int
+		wantRetryHdr string
+	}{
+		{"client closed", true, context.Canceled, StatusClientClosedRequest, ""},
+		{"publish timeout", false, context.DeadlineExceeded, http.StatusServiceUnavailable, "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &Handler{Log: slog.New(slog.DiscardHandler), Pub: &fakePub{err: tt.pubErr}, Limits: event.DefaultLimits,
+				Now: func() time.Time { return now }}
+			ctx, cancel := context.WithCancel(tenant.With(context.Background(), "t1"))
+			if tt.clientGone {
+				cancel()
+			} else {
+				defer cancel()
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/events", bytes.NewReader([]byte(okBody)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tt.want || rec.Header().Get("Retry-After") != tt.wantRetryHdr {
+				t.Fatalf("got %d Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+			}
+		})
+	}
+}

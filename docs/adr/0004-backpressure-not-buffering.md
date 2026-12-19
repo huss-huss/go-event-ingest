@@ -5,7 +5,7 @@
 **Decision.** Two separate limits:
 - **Per tenant (429):** a token bucket that counts *events*, not requests. It refuses rather than queues,
   and gives an exact Retry-After. If the service refused, the tokens are refunded.
-- **Whole service (503):** an admission semaphore on events in flight until the broker acks (50k). It
+- **Whole service (503):** an admission semaphore on events in flight until the broker acks (20k), plus a cap on requests being decoded (32), so memory is bounded before decoding. It
   waits at most 100 ms, then returns 503 + Retry-After. The producer buffer is also capped by bytes
   (64 MiB).
 

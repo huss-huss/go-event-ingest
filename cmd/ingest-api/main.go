@@ -43,7 +43,8 @@ func run(log *slog.Logger) error {
 	drainDelay := env.Duration("DRAIN_DELAY", 5*time.Second)
 	shutdownTimeout := env.Duration("SHUTDOWN_TIMEOUT", 20*time.Second)
 	tenantsJSON := env.String("TENANTS_JSON", "")
-	maxInFlight := int64(env.Int("MAX_INFLIGHT_EVENTS", 50_000))
+	maxInFlight := int64(env.Int("MAX_INFLIGHT_EVENTS", 20_000))
+	maxRequests := env.Int("MAX_INFLIGHT_REQUESTS", 32) // bodies being read/decoded at once (~4 MiB each worst case)
 	admitWait := env.Duration("ADMIT_WAIT", 100*time.Millisecond)
 	retryAfter := env.Duration("RETRY_AFTER", 2*time.Second)
 	brokers := env.String("KAFKA_BROKERS", "localhost:19092")
@@ -68,8 +69,8 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("tenant %s: burst %d must be >= max batch %d", t.ID, t.Burst, event.DefaultLimits.MaxBatch)
 		}
 	}
-	if maxInFlight < int64(event.DefaultLimits.MaxBatch) || admitWait <= 0 || retryAfter <= 0 {
-		return fmt.Errorf("MAX_INFLIGHT_EVENTS must be >= max batch; ADMIT_WAIT and RETRY_AFTER > 0")
+	if maxInFlight < int64(event.DefaultLimits.MaxBatch) || maxRequests < 1 || admitWait <= 0 || retryAfter <= 0 {
+		return fmt.Errorf("MAX_INFLIGHT_EVENTS must be >= max batch, MAX_INFLIGHT_REQUESTS >= 1; ADMIT_WAIT and RETRY_AFTER > 0")
 	}
 	authn := auth.New(tenants)
 
@@ -113,9 +114,9 @@ func run(log *slog.Logger) error {
 	adm := admission.New(prod, maxInFlight, admitWait, retryAfter, nil)
 	m.admission(reg, adm)
 	limited := ratelimit.New(adm, tenants, nil)
-	mux.Handle("POST /v1/events", authn.Middleware(&api.Handler{
+	mux.Handle("POST /v1/events", authn.Middleware(api.Gate(&api.Handler{
 		Log: log, Pub: limited, Limits: event.DefaultLimits, Now: time.Now, Observe: m.observe,
-	}))
+	}, maxRequests, admitWait, retryAfter)))
 	handler := otelhttp.NewHandler(httpm.Wrap(mux), "ingest-api",
 		otelhttp.WithFilter(func(r *http.Request) bool { return r.URL.Path == "/v1/events" }),
 		otelhttp.WithTracerProvider(tp))

@@ -49,6 +49,9 @@ func run(log *slog.Logger) error {
 	maxConc := env.Int("QUERY_MAX_CONCURRENT", 8)
 	metricsAddr := env.String("METRICS_ADDR", ":9100")
 	drainDelay := env.Duration("DRAIN_DELAY", 5*time.Second)
+	// Every admitted query must get a connection at once (no hidden 5s pool
+	// wait), plus one for the readiness ping.
+	chcfg.MaxConns = maxConc + 1
 	if err := env.Err(); err != nil {
 		return err
 	}

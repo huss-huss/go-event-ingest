@@ -50,7 +50,7 @@ type Config struct {
 	FetchMaxWait   time.Duration // how long a fetch waits to fill up (batching window)
 	AttemptTimeout time.Duration // per write attempt
 	MaxBackoff     time.Duration
-	RetryBudget    time.Duration // per batch; keep below the group rebalance timeout (60s)
+	RetryBudget    time.Duration // whole batch (all retries + bisection); keep below the group rebalance timeout (60s)
 }
 
 // Consumer is a consumer-group member writing to a Store.
@@ -154,6 +154,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 
 func (c *Consumer) process(ctx context.Context, recs []*kgo.Record) error {
 	start := time.Now()
+	deadline := start.Add(c.cfg.RetryBudget) // one budget for the whole batch: insert, bisection, DLQ, commit
 	good := make([]record.Record, 0, len(recs))
 	src := make([]*kgo.Record, 0, len(recs)) // src[i] produced good[i]
 	var poison []*kgo.Record
@@ -167,13 +168,13 @@ func (c *Consumer) process(ctx context.Context, recs []*kgo.Record) error {
 		src = append(src, kr)
 	}
 
-	rejected, err := c.write(ctx, good, src)
+	rejected, err := c.write(ctx, deadline, good, src)
 	if err != nil {
 		return err
 	}
 	poison = append(poison, rejected...)
 	if len(poison) > 0 {
-		if err := c.retry(ctx, "dlq", func(actx context.Context) error {
+		if err := c.retry(ctx, deadline, "dlq", func(actx context.Context) error {
 			return c.cl.ProduceSync(actx, poison...).FirstErr()
 		}); err != nil {
 			return err
@@ -183,7 +184,7 @@ func (c *Consumer) process(ctx context.Context, recs []*kgo.Record) error {
 			c.hooks.Poison(len(poison))
 		}
 	}
-	if err := c.retry(ctx, "commit", func(actx context.Context) error {
+	if err := c.retry(ctx, deadline, "commit", func(actx context.Context) error {
 		return c.cl.CommitRecords(actx, recs...)
 	}); err != nil {
 		return err
@@ -199,12 +200,12 @@ func (c *Consumer) process(ctx context.Context, recs []*kgo.Record) error {
 
 // write inserts rows; on a permanent error it bisects to isolate the bad
 // rows (O(k log n) inserts for k bad rows) and returns them as DLQ records.
-func (c *Consumer) write(ctx context.Context, rows []record.Record, src []*kgo.Record) ([]*kgo.Record, error) {
+func (c *Consumer) write(ctx context.Context, deadline time.Time, rows []record.Record, src []*kgo.Record) ([]*kgo.Record, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
 	var perm error
-	err := c.retry(ctx, "insert", func(actx context.Context) error {
+	err := c.retry(ctx, deadline, "insert", func(actx context.Context) error {
 		err := c.store.Insert(actx, rows)
 		if errors.Is(err, ErrPermanent) {
 			perm = err
@@ -222,11 +223,11 @@ func (c *Consumer) write(ctx context.Context, rows []record.Record, src []*kgo.R
 		return []*kgo.Record{dlqRecord(c.cfg.DLQTopic, src[0], perm)}, nil
 	}
 	mid := len(rows) / 2
-	left, err := c.write(ctx, rows[:mid], src[:mid])
+	left, err := c.write(ctx, deadline, rows[:mid], src[:mid])
 	if err != nil {
 		return nil, err
 	}
-	right, err := c.write(ctx, rows[mid:], src[mid:])
+	right, err := c.write(ctx, deadline, rows[mid:], src[mid:])
 	if err != nil {
 		return nil, err
 	}
@@ -250,14 +251,19 @@ func (c *Consumer) rewind(recs []*kgo.Record) {
 }
 
 // retry runs fn with exponential backoff until it succeeds, ctx is done or
-// RetryBudget elapses (errBudget). Each attempt gets its own timeout detached
+// batch deadline passes (errBudget). Each attempt gets its own timeout detached
 // from ctx, so shutdown lets the current attempt finish instead of aborting a
 // half-sent insert.
-func (c *Consumer) retry(ctx context.Context, what string, fn func(context.Context) error) error {
+func (c *Consumer) retry(ctx context.Context, deadline time.Time, what string, fn func(context.Context) error) error {
 	backoff := min(200*time.Millisecond, c.cfg.MaxBackoff)
-	deadline := time.Now().Add(c.cfg.RetryBudget)
 	for attempt := 1; ; attempt++ {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.cfg.AttemptTimeout)
+		left := time.Until(deadline)
+		if left <= 0 {
+			return fmt.Errorf("%s: %w", what, errBudget)
+		}
+		// Each attempt is capped by what is left of the batch budget, so the
+		// whole batch stays under the group's rebalance timeout.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(c.cfg.AttemptTimeout, left))
 		err := fn(actx)
 		cancel()
 		if err == nil {

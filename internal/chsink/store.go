@@ -27,6 +27,7 @@ type Config struct {
 	Database string
 	Username string
 	Password string
+	MaxConns int // connection pool size; 0 = 4. query-api sets it above its query concurrency.
 }
 
 // Store is a ClickHouse-backed event store.
@@ -41,7 +42,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		Auth:            clickhouse.Auth{Database: cfg.Database, Username: cfg.Username, Password: cfg.Password},
 		Compression:     &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
 		DialTimeout:     5 * time.Second,
-		MaxOpenConns:    4,
+		MaxOpenConns:    poolSize(cfg.MaxConns),
 		ConnMaxLifetime: time.Hour,
 		ReadTimeout:     30 * time.Second,
 	})
@@ -140,28 +141,34 @@ func (s *Store) Insert(ctx context.Context, recs []record.Record) error {
 	return nil
 }
 
-// transientCodes are server exceptions worth retrying (load, not data).
-var transientCodes = map[int32]bool{
-	159: true, // TIMEOUT_EXCEEDED
-	164: true, // READONLY
-	202: true, // TOO_MANY_SIMULTANEOUS_QUERIES
-	209: true, // SOCKET_TIMEOUT
-	210: true, // NETWORK_ERROR
-	241: true, // MEMORY_LIMIT_EXCEEDED
-	242: true, // TABLE_IS_READ_ONLY
-	252: true, // TOO_MANY_PARTS
-	319: true, // UNKNOWN_STATUS_OF_INSERT
-	425: true, // SYSTEM_ERROR
+// permanentCodes are server exceptions about the data itself: retrying the
+// same rows can never succeed, so they are bisected out to the DLQ. Anything
+// else (disk full, memory, Keeper, replicas, timeouts, unknown codes) is
+// retried: sending healthy rows to the DLQ during an outage is worse than
+// stalling, which the lag/freshness alerts already page on.
+var permanentCodes = map[int32]bool{
+	6:   true, // CANNOT_PARSE_TEXT
+	27:  true, // CANNOT_PARSE_INPUT_ASSERTION_FAILED
+	41:  true, // CANNOT_PARSE_DATETIME
+	53:  true, // TYPE_MISMATCH
+	69:  true, // ARGUMENT_OUT_OF_BOUND
+	70:  true, // CANNOT_CONVERT_TYPE
+	72:  true, // CANNOT_PARSE_NUMBER
+	117: true, // INCORRECT_DATA
+	130: true, // CANNOT_READ_ARRAY_FROM_TEXT
+	131: true, // TOO_LARGE_STRING_SIZE
+	321: true, // VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+	349: true, // CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
 }
 
 // isPermanent reports whether err is a server exception about the data
-// itself. Connection errors and load-related exceptions are transient.
+// itself (allow-list). Everything else is treated as transient.
 func isPermanent(err error) bool {
 	var ex *clickhouse.Exception
 	if !errors.As(err, &ex) {
 		return false
 	}
-	return !transientCodes[ex.Code]
+	return permanentCodes[ex.Code]
 }
 
 // OpenRetry calls Open until it succeeds, attempts run out or ctx ends: in
@@ -186,4 +193,11 @@ func OpenRetry(ctx context.Context, cfg Config, attempts int, wait time.Duration
 		case <-time.After(wait):
 		}
 	}
+}
+
+func poolSize(n int) int {
+	if n <= 0 {
+		return 4
+	}
+	return n
 }

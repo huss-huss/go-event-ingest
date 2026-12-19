@@ -56,7 +56,7 @@ func TestWriteBisectsPermanentErrors(t *testing.T) {
 	st := &fakeStore{}
 	c := newTest(st, time.Second)
 	rows, src := batch("ok1", "ok2", "bad3", "ok4", "ok5", "bad6", "ok7")
-	dlq, err := c.write(context.Background(), rows, src)
+	dlq, err := c.write(context.Background(), time.Now().Add(time.Minute), rows, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestWriteTransientHitsBudget(t *testing.T) {
 	c := newTest(st, 100*time.Millisecond)
 	rows, src := batch("ok1")
 	start := time.Now()
-	_, err := c.write(context.Background(), rows, src)
+	_, err := c.write(context.Background(), time.Now().Add(c.cfg.RetryBudget), rows, src)
 	if !errors.Is(err, errBudget) {
 		t.Fatalf("want errBudget, got %v", err)
 	}
@@ -89,8 +89,26 @@ func TestRetryStopsOnCancel(t *testing.T) {
 	c := newTest(&fakeStore{transient: true}, time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := c.retry(ctx, "insert", func(context.Context) error { return errors.New("x") })
+	err := c.retry(ctx, time.Now().Add(time.Hour), "insert", func(context.Context) error { return errors.New("x") })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want Canceled, got %v", err)
+	}
+}
+
+// A slow attempt near the deadline is cut to the time left, and later
+// operations share the same deadline instead of starting a fresh budget.
+func TestRetryAttemptCappedByBatchDeadline(t *testing.T) {
+	c := newTest(&fakeStore{}, time.Hour)
+	deadline := time.Now().Add(150 * time.Millisecond)
+	start := time.Now()
+	slow := func(actx context.Context) error { <-actx.Done(); return actx.Err() }
+	if err := c.retry(context.Background(), deadline, "insert", slow); !errors.Is(err, errBudget) {
+		t.Fatalf("want errBudget, got %v", err)
+	}
+	if err := c.retry(context.Background(), deadline, "commit", slow); !errors.Is(err, errBudget) {
+		t.Fatalf("second op must not get a fresh budget, got %v", err)
+	}
+	if d := time.Since(start); d > 600*time.Millisecond {
+		t.Fatalf("batch took %v, want about 150ms", d)
 	}
 }

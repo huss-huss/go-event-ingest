@@ -91,9 +91,11 @@ func (p *Producer) Publish(ctx context.Context, tid string, at time.Time, events
 	// with a detached ctx, Produce would block forever on a full buffer (found
 	// in the broker drill: requests hung 10s). TryProduce fails at once with
 	// ErrMaxBuffered, which becomes 503 + Retry-After.
-	// Trade-off (deliberate): MaxBuffered is 2x the admission capacity, so in
-	// normal operation the buffer cannot fill; only records abandoned by
-	// timed-out requests during an outage can. Then failing fast is right,
+	// Trade-off (deliberate): MaxBuffered is 2x the admission capacity and the
+	// byte cap (64 MiB) holds 20k events of up to ~3 KB, so in normal operation
+	// neither fills; ErrMaxBuffered is the byte backstop for unusually large
+	// events or for records abandoned by timed-out requests during an
+	// outage. Then failing fast (503) is right,
 	// and any records of a half-buffered batch that still land are deduped
 	// when the client retries.
 	errc := make(chan error, len(recs))

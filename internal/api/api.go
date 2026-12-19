@@ -102,7 +102,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.Pub.Publish(r.Context(), tid, now, valid); err != nil {
 		h.observe(tid, outcomeOf(err), len(valid))
-		writePublishError(w, h.Log, err)
+		writePublishError(w, r, h.Log, err)
 		return
 	}
 	h.observe(tid, "accepted", len(valid))
@@ -154,15 +154,24 @@ func outcomeOf(err error) string {
 	}
 }
 
-func writePublishError(w http.ResponseWriter, log *slog.Logger, err error) {
+// StatusClientClosedRequest (nginx convention) marks requests the client
+// abandoned: not a server failure, so it must not burn the availability SLO.
+const StatusClientClosedRequest = 499
+
+func writePublishError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
 	var oe *OverloadError
 	if errors.As(err, &oe) {
 		w.Header().Set("Retry-After", oe.retryAfterSeconds())
 		writeError(w, oe.Status, oe.Msg)
 		return
 	}
+	if r.Context().Err() != nil {
+		writeError(w, StatusClientClosedRequest, "client closed request")
+		return
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		writeError(w, http.StatusServiceUnavailable, "request cancelled")
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "event stream timeout, retry later")
 		return
 	}
 	log.Error("publish failed", "err", err)
