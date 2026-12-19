@@ -1,0 +1,42 @@
+name: go-event-ingest
+# Local dev stack. Memory limits keep it laptop-friendly (~2.5 GB total).
+services:
+  redpanda:
+    image: redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda start --mode dev-container --smp 1 --memory 1G --overprovisioned
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+    ports: ["127.0.0.1:19092:19092", "127.0.0.1:9644:9644"]
+    mem_limit: 1500m
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health", "--exit-when-healthy"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.69.10-alpine
+    environment:
+      CLICKHOUSE_DB: events
+      CLICKHOUSE_USER: ingest
+      CLICKHOUSE_PASSWORD: ingest-local-only
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:8123:8123"]
+    mem_limit: 1g
+    ulimits: { nofile: { soft: 262144, hard: 262144 } }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ingest-api:
+    build: { context: ../.., args: { CMD: ingest-api } }
+    environment:
+      HTTP_ADDR: ":8080"
+      DRAIN_DELAY: 1s
+    ports: ["127.0.0.1:8080:8080"]
+    mem_limit: 256m
+    depends_on:
+      redpanda: { condition: service_healthy }

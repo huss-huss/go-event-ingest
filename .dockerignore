@@ -1,0 +1,9 @@
+.git
+bin
+dist
+deploy
+docs
+terraform
+loadtest
+*.md
+.env

@@ -1,0 +1,25 @@
+# agent notes (private)
+CLAUDE.md
+KICKOFF.md
+PROGRESS.md
+.claude/
+
+# secrets
+.env
+*.pem
+
+# build
+bin/
+dist/
+coverage.out
+*.test
+
+# terraform
+.terraform/
+*.tfstate*
+*.tfplan
+
+# os/editor
+.DS_Store
+.idea/
+.vscode/

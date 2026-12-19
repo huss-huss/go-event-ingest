@@ -1,0 +1,27 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - uses: golangci/golangci-lint-action@v9
+        with: { version: v2.16.0 }
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go test -race -count=1 -tags=integration ./...
+      - run: go build ./cmd/...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build --build-arg CMD=ingest-api -t ingest-api:ci .
+      - uses: aquasecurity/trivy-action@0.33.1
+        with: { image-ref: ingest-api:ci, severity: "CRITICAL,HIGH", exit-code: "1", ignore-unfixed: true }
