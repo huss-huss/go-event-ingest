@@ -36,7 +36,7 @@ services:
     environment:
       HTTP_ADDR: ":8080"
       DRAIN_DELAY: 1s
-      DEV_NO_AUTH: "true"
+      TENANTS_JSON: ${TENANTS_JSON:?run scripts/dev-env.sh (make up does it)}
     ports: ["127.0.0.1:8080:8080"]
     mem_limit: 256m
     depends_on:

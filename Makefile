@@ -1,8 +1,9 @@
 SHELL := /bin/bash
 GO    ?= go
 IMG   ?= go-event-ingest
+COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: help build test test-integration lint vet fmt cover up down logs images clean
+.PHONY: apikey help build test test-integration lint vet fmt cover up down logs images clean
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
@@ -28,16 +29,20 @@ cover: ## coverage report
 	$(GO) test -race -coverprofile=coverage.out ./... && $(GO) tool cover -func=coverage.out | tail -1
 
 up: ## start the local stack (docker compose)
-	docker compose -f deploy/compose/compose.yaml up -d --build --wait
+	@scripts/dev-env.sh
+	$(COMPOSE) up -d --build --wait
 
 down: ## stop the local stack and delete volumes
-	docker compose -f deploy/compose/compose.yaml down -v
+	$(COMPOSE) down -v
 
 logs: ## tail stack logs
-	docker compose -f deploy/compose/compose.yaml logs -f --tail=50
+	$(COMPOSE) logs -f --tail=50
 
 images: ## build container images
 	docker build --build-arg CMD=ingest-api -t $(IMG)/ingest-api:dev .
+
+apikey: ## generate a random API key and its SHA-256 for TENANTS_JSON
+	@k=$$(openssl rand -hex 24); echo "key:        $$k"; echo "key_sha256: $$(printf %s $$k | shasum -a 256 | cut -c1-64)"
 
 clean:
 	rm -rf bin coverage.out
