@@ -105,3 +105,21 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// UntilFirstSuccess wraps a check so it gates readiness only until it passes
+// once. Use it for shared dependencies (the broker): a broker outage should
+// produce fast 503 + Retry-After from every pod, not pull every pod out of
+// the load balancer at once (which turns into connection errors for clients).
+func UntilFirstSuccess(c Check) Check {
+	var ok atomic.Bool
+	return func(ctx context.Context) error {
+		if ok.Load() {
+			return nil
+		}
+		if err := c(ctx); err != nil {
+			return err
+		}
+		ok.Store(true)
+		return nil
+	}
+}

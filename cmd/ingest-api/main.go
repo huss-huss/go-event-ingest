@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/huss-huss/go-event-ingest/internal/config"
 	"github.com/huss-huss/go-event-ingest/internal/event"
 	"github.com/huss-huss/go-event-ingest/internal/health"
+	"github.com/huss-huss/go-event-ingest/internal/producer"
 	"github.com/huss-huss/go-event-ingest/internal/ratelimit"
 	"github.com/huss-huss/go-event-ingest/internal/server"
 )
@@ -39,6 +41,11 @@ func run(log *slog.Logger) error {
 	maxInFlight := int64(env.Int("MAX_INFLIGHT_EVENTS", 50_000))
 	admitWait := env.Duration("ADMIT_WAIT", 100*time.Millisecond)
 	retryAfter := env.Duration("RETRY_AFTER", 2*time.Second)
+	brokers := env.String("KAFKA_BROKERS", "localhost:19092")
+	topic := env.String("EVENTS_TOPIC", "events.v1")
+	linger := env.Duration("PRODUCER_LINGER", 5*time.Millisecond)
+	publishTimeout := env.Duration("PUBLISH_TIMEOUT", 5*time.Second)
+	bufferedMB := env.Int("PRODUCER_MAX_BUFFERED_MB", 64) // keep well under the container memory limit
 	if err := env.Err(); err != nil {
 		return err
 	}
@@ -66,8 +73,24 @@ func run(log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", hc.Live)
 	mux.HandleFunc("GET /readyz", hc.Ready)
-	var pub api.Publisher = discardPublisher{log} // replaced by the Kafka producer in M4
-	adm := admission.New(pub, maxInFlight, admitWait, retryAfter, nil)
+	prod, err := producer.New(producer.Config{
+		Brokers: strings.Split(brokers, ","), Topic: topic, Linger: linger,
+		PublishTimeout: publishTimeout, MaxBuffered: int(maxInFlight) * 2, MaxBufferedMB: bufferedMB, RetryAfter: retryAfter,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Runs after the HTTP server has drained: flush anything still buffered.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := prod.Close(fctx); err != nil {
+			log.Error("producer flush on shutdown", "err", err)
+		}
+	}()
+	hc.Add("kafka", health.UntilFirstSuccess(prod.Ping))
+
+	adm := admission.New(prod, maxInFlight, admitWait, retryAfter, nil)
 	limited := ratelimit.New(adm, tenants, nil)
 	mux.Handle("POST /v1/events", authn.Middleware(&api.Handler{
 		Log: log, Pub: limited, Limits: event.DefaultLimits, Now: time.Now,
@@ -77,11 +100,4 @@ func run(log *slog.Logger) error {
 		Addr: addr, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
 		DrainDelay: drainDelay, ShutdownTimeout: shutdownTimeout, OnDrain: hc.SetDraining,
 	})
-}
-
-type discardPublisher struct{ log *slog.Logger }
-
-func (d discardPublisher) Publish(_ context.Context, tid string, _ time.Time, evs []event.Event) error {
-	d.log.Info("events accepted (discarded)", "tenant", tid, "count", len(evs))
-	return nil
 }

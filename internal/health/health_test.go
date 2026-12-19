@@ -56,3 +56,26 @@ func TestLive(t *testing.T) {
 		t.Fatalf("got %d", rec.Code)
 	}
 }
+
+func TestUntilFirstSuccess(t *testing.T) {
+	calls, fail := 0, true
+	c := UntilFirstSuccess(func(context.Context) error {
+		calls++
+		if fail {
+			return errors.New("down")
+		}
+		return nil
+	})
+	ctx := context.Background()
+	if c(ctx) == nil {
+		t.Fatal("should fail before first success")
+	}
+	fail = false
+	if c(ctx) != nil {
+		t.Fatal("should pass")
+	}
+	fail = true
+	if c(ctx) != nil || calls != 2 {
+		t.Fatalf("should stay passing without calling again; calls=%d", calls)
+	}
+}

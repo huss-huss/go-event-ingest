@@ -31,13 +31,26 @@ services:
       timeout: 3s
       retries: 20
 
+  # One-shot: create topics (idempotent). 12 partitions = headroom for 12 consumers.
+  topics:
+    image: redpandadata/redpanda:v26.3.2
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        rpk -X brokers=redpanda:9092 topic create events.v1 -p 12 -r 1 -c retention.ms=604800000 || true;
+        rpk -X brokers=redpanda:9092 topic create events.dlq.v1 -p 3 -r 1 -c retention.ms=1209600000 || true;
+        rpk -X brokers=redpanda:9092 topic describe events.v1 events.dlq.v1 > /dev/null
+    depends_on:
+      redpanda: { condition: service_healthy }
+
   ingest-api:
     build: { context: ../.., args: { CMD: ingest-api } }
     environment:
       HTTP_ADDR: ":8080"
       DRAIN_DELAY: 1s
+      KAFKA_BROKERS: redpanda:9092
       TENANTS_JSON: ${TENANTS_JSON:?run scripts/dev-env.sh (make up does it)}
     ports: ["127.0.0.1:8080:8080"]
     mem_limit: 256m
     depends_on:
-      redpanda: { condition: service_healthy }
+      topics: { condition: service_completed_successfully }
