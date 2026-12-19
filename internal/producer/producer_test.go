@@ -24,6 +24,7 @@ func TestMapErr(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, true, false},
 		{"record timeout", kgo.ErrRecordTimeout, true, false},
 		{"client closed", kgo.ErrClientClosed, true, false},
+		{"buffer full", kgo.ErrMaxBuffered, true, false},
 		{"unknown topic", fmt.Errorf("wrapped: %w", kerr.UnknownTopicOrPartition), true, false},
 		{"retriable", kerr.NotLeaderForPartition, true, false},
 		{"client cancel", context.Canceled, false, true},

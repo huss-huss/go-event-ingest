@@ -13,7 +13,7 @@ ACME_KEY=$ka
 GLOBEX_KEY=$kg
 KEYS
 cat >> .env <<ENV
-TENANTS_JSON=[{"id":"acme","key_sha256":"$(hash "$ka")","events_per_sec":20000,"burst":40000},{"id":"globex","key_sha256":"$(hash "$kg")","events_per_sec":2000,"burst":4000}]
+TENANTS_JSON=[{"id":"acme","key_sha256":"$(hash "$ka")","events_per_sec":100000,"burst":100000},{"id":"globex","key_sha256":"$(hash "$kg")","events_per_sec":2000,"burst":4000}]
 ENV
 echo "added tenants to .env, keys in .dev-keys"
 fi

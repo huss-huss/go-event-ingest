@@ -20,7 +20,8 @@ func TestGuard(t *testing.T) {
 		return r.WithContext(tenant.With(r.Context(), tid))
 	}
 
-	go h.ServeHTTP(httptest.NewRecorder(), req("a")) // takes the only slot
+	first := make(chan struct{})
+	go func() { h.ServeHTTP(httptest.NewRecorder(), req("a")); close(first) }() // takes the only slot
 	<-started
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req("b"))
@@ -28,6 +29,7 @@ func TestGuard(t *testing.T) {
 		t.Fatalf("concurrency cap: got %d", rec.Code)
 	}
 	close(block)
+	<-first // slot released
 
 	// Tenant a has burst 2; one used above.
 	rec = httptest.NewRecorder()

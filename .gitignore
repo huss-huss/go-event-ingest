@@ -25,3 +25,6 @@ coverage.out
 .vscode/
 .dev-keys
 deploy/compose/.secrets/
+loadtest/results/*.json
+loadtest/results/*.log
+loadtest/results/*.tsv

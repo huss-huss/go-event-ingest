@@ -155,3 +155,23 @@ func TestPublishBrokerStops(t *testing.T) {
 		t.Fatalf("took %v with broker stopped", d)
 	}
 }
+
+// A full client buffer must fail fast (503), not block the request.
+func TestPublishBufferFullFailsFast(t *testing.T) {
+	p, err := New(Config{Brokers: []string{"127.0.0.1:1"}, Topic: "events.v1", PublishTimeout: 30 * time.Second,
+		MaxBuffered: 1, MaxBufferedMB: 16, RetryAfter: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.cl.Close()
+	ev := []event.Event{{EventID: "evt_0000001", Type: "a", Timestamp: time.Now()}, {EventID: "evt_0000002", Type: "a", Timestamp: time.Now()}}
+	start := time.Now()
+	err = p.Publish(context.Background(), "acme", time.Now(), ev)
+	var oe *api.OverloadError
+	if !errors.As(err, &oe) || oe.Status != 503 {
+		t.Fatalf("want 503 overload, got %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v; a full buffer must fail fast", d)
+	}
+}

@@ -3,7 +3,7 @@ GO    ?= go
 IMG   ?= go-event-ingest
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
+.PHONY: load drills kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
@@ -59,6 +59,12 @@ test-alerts: ## validate + unit-test alert rules and Alertmanager config (promto
 
 pages: ## show notifications received by the local pager (PagerDuty stand-in)
 	@curl -s -H "Authorization: Bearer $$(cat deploy/compose/.secrets/pager-token)" localhost:8090/v1/notifications | python3 -m json.tool
+
+load: ## k6 load test (RATE req/s x BATCH events for DURATION)
+	@source .dev-keys && k6 run -e API_KEY=$$ACME_KEY -e RATE=$${RATE:-200} -e BATCH=$${BATCH:-100} -e DURATION=$${DURATION:-60s} loadtest/ingest.js
+
+drills: ## failure drills with a zero-loss check (DRILL=broker|clickhouse|sink|noisy-tenant|all)
+	scripts/drills.sh $${DRILL:-all}
 
 kind-up: ## kind cluster + infra + Helm chart + end-to-end check (keeps the cluster)
 	scripts/kind-e2e.sh --keep

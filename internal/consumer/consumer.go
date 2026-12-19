@@ -89,6 +89,12 @@ func New(cfg Config, store Store, log *slog.Logger, hooks Hooks, opts ...kgo.Opt
 		kgo.BlockRebalanceOnPoll(),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.FetchMaxWait(cfg.FetchMaxWait),
+		// Bound fetch memory: under a big backlog franz-go otherwise buffers
+		// up to 50 MiB per fetch across concurrent fetches (OOM-killed a 256 MiB
+		// sink in the load test). ~8 MiB x 2 fetches keeps it flat.
+		kgo.FetchMaxBytes(8 << 20),
+		kgo.FetchMaxPartitionBytes(1 << 20),
+		kgo.MaxConcurrentFetches(2),
 		kgo.Balancers(kgo.CooperativeStickyBalancer()),
 		kgo.RebalanceTimeout(60 * time.Second),
 		// DLQ writes go through the same client.

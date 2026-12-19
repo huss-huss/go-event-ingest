@@ -87,14 +87,21 @@ func (p *Producer) Publish(ctx context.Context, tid string, at time.Time, events
 	// up and then vanished, franz-go keeps buffered records retrying and
 	// ProduceSync does not return on ctx expiry, which would hang requests.
 	// Records still buffered after a timeout may land later; the client's
-	// retry then duplicates them and the sink dedups. kgo's MaxBufferedRecords
-	// bounds that memory (Produce blocks, honouring ctx, when it is full).
+	// retry then duplicates them and the sink dedups. TryProduce, not Produce:
+	// with a detached ctx, Produce would block forever on a full buffer (found
+	// in the broker drill: requests hung 10s). TryProduce fails at once with
+	// ErrMaxBuffered, which becomes 503 + Retry-After.
+	// Trade-off (deliberate): MaxBuffered is 2x the admission capacity, so in
+	// normal operation the buffer cannot fill; only records abandoned by
+	// timed-out requests during an outage can. Then failing fast is right,
+	// and any records of a half-buffered batch that still land are deduped
+	// when the client retries.
 	errc := make(chan error, len(recs))
 	for _, r := range recs {
 		// Detached ctx: franz-go fails a whole partition batch when its first
 		// record's ctx is cancelled, so one client hanging up must not fail
 		// other tenants' records. Expiry is RecordDeliveryTimeout's job.
-		p.cl.Produce(context.WithoutCancel(ctx), r, func(_ *kgo.Record, err error) { errc <- err })
+		p.cl.TryProduce(context.WithoutCancel(ctx), r, func(_ *kgo.Record, err error) { errc <- err })
 	}
 	for range recs {
 		select {
@@ -117,7 +124,7 @@ func (p *Producer) mapErr(err error) error {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, kgo.ErrRecordTimeout) ||
-		errors.Is(err, kgo.ErrRecordRetries) || errors.Is(err, kgo.ErrClientClosed) ||
+		errors.Is(err, kgo.ErrRecordRetries) || errors.Is(err, kgo.ErrClientClosed) || errors.Is(err, kgo.ErrMaxBuffered) ||
 		errors.Is(err, kerr.UnknownTopicOrPartition) || kerr.IsRetriable(err) {
 		return &api.OverloadError{Status: 503, RetryAfter: p.cfg.RetryAfter, Msg: "event stream unavailable, retry later"}
 	}
