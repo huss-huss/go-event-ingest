@@ -3,7 +3,7 @@ GO    ?= go
 IMG   ?= go-event-ingest
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: tf-check load drills kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
+.PHONY: demo tf-check load drills kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
@@ -59,6 +59,9 @@ test-alerts: ## validate + unit-test alert rules and Alertmanager config (promto
 
 pages: ## show notifications received by the local pager (PagerDuty stand-in)
 	@curl -s -H "Authorization: Bearer $$(cat deploy/compose/.secrets/pager-token)" localhost:8090/v1/notifications | python3 -m json.tool
+
+demo: ## scripted 5-minute live demo (needs `make up`; Enter advances)
+	scripts/demo.sh
 
 load: ## k6 load test (RATE req/s x BATCH events for DURATION)
 	@source .dev-keys && k6 run -e API_KEY=$$ACME_KEY -e RATE=$${RATE:-200} -e BATCH=$${BATCH:-100} -e DURATION=$${DURATION:-60s} loadtest/ingest.js
