@@ -52,6 +52,11 @@ func (r *Record) Key() []byte {
 	return []byte(r.TenantID + "/" + sub)
 }
 
+var (
+	minTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	maxTime = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
 // ErrInvalid marks a message that can never be processed (poison).
 var ErrInvalid = errors.New("invalid record")
 
@@ -63,6 +68,14 @@ func Decode(b []byte) (Record, error) {
 	}
 	if r.TenantID == "" || r.EventID == "" || r.Type == "" || r.Timestamp.IsZero() || r.ReceivedAt.IsZero() {
 		return r, fmt.Errorf("%w: missing required field", ErrInvalid)
+	}
+	// Defence in depth for messages not written by our API: the stream is
+	// shared, and ClickHouse DateTime64 cannot store arbitrary years.
+	if r.Timestamp.Before(minTime) || r.Timestamp.After(maxTime) || r.ReceivedAt.Before(minTime) || r.ReceivedAt.After(maxTime) {
+		return r, fmt.Errorf("%w: timestamp out of range", ErrInvalid)
+	}
+	if len(r.TenantID) > 64 || len(r.EventID) > 64 || len(r.Type) > 64 || len(r.UserID) > 128 || len(r.SessionID) > 128 {
+		return r, fmt.Errorf("%w: field too long", ErrInvalid)
 	}
 	return r, nil
 }

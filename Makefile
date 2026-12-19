@@ -33,13 +33,15 @@ up: ## start the local stack (docker compose)
 	$(COMPOSE) up -d --build --wait
 
 down: ## stop the local stack and delete volumes
+	@scripts/dev-env.sh >/dev/null
 	$(COMPOSE) down -v
 
 logs: ## tail stack logs
+	@scripts/dev-env.sh >/dev/null
 	$(COMPOSE) logs -f --tail=50
 
 images: ## build container images
-	docker build --build-arg CMD=ingest-api -t $(IMG)/ingest-api:dev .
+	for c in ingest-api sink; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
 
 apikey: ## generate a random API key and its SHA-256 for TENANTS_JSON
 	@k=$$(openssl rand -hex 24); echo "key:        $$k"; echo "key_sha256: $$(printf %s $$k | shasum -a 256 | cut -c1-64)"

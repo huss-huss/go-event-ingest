@@ -20,7 +20,7 @@ services:
     environment:
       CLICKHOUSE_DB: events
       CLICKHOUSE_USER: ingest
-      CLICKHOUSE_PASSWORD: ingest-local-only
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/dev-env.sh}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:8123:8123"]
     mem_limit: 1g
@@ -54,3 +54,16 @@ services:
     mem_limit: 256m
     depends_on:
       topics: { condition: service_completed_successfully }
+
+  sink:
+    build: { context: ../.., args: { CMD: sink } }
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      CLICKHOUSE_ADDR: clickhouse:9000
+      CLICKHOUSE_USER: ingest
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/dev-env.sh}
+    ports: ["127.0.0.1:8081:8081"]
+    mem_limit: 256m
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      clickhouse: { condition: service_healthy }

@@ -41,7 +41,8 @@ func TestRoundTripAndKey(t *testing.T) {
 }
 
 func TestDecodeInvalid(t *testing.T) {
-	for _, in := range []string{`nope`, `{}`, `{"tenant_id":"a","event_id":"e","type":"t"}`} {
+	for _, in := range []string{`nope`, `{}`, `{"tenant_id":"a","event_id":"e","type":"t"}`,
+		`{"tenant_id":"a","event_id":"e","type":"t","ts":"2400-01-01T00:00:00Z","received_at":"2026-01-01T00:00:00Z"}`} {
 		if _, err := Decode([]byte(in)); !errors.Is(err, ErrInvalid) {
 			t.Errorf("Decode(%s) = %v, want ErrInvalid", in, err)
 		}
