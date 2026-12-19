@@ -1,0 +1,72 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $root := . }}
+{{- $np := .Values.networkPolicy }}
+# Default deny for every pod of this release, then explicit allows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default-deny
+  labels: {{- include "gei.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }} }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]  # DNS
+{{- range $name, $public := dict "ingest-api" true "query-api" true "sink" false }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "gei.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "gei.selector" (dict "root" $root "name" $name) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if $public }}
+    - ports: [{ port: http }]   # public API (behind the ingress/LB)
+    {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $np.monitoringNamespace }} }
+      ports: [{ port: {{ if $public }}metrics{{ else }}http{{ end }} }]
+  egress:
+    {{- if ne $name "query-api" }}
+    - to: {{- toYaml $np.kafka.to | nindent 8 }}
+      ports:
+        {{- range $np.kafka.ports }}
+        - { port: {{ . }} }
+        {{- end }}
+    {{- end }}
+    {{- if ne $name "ingest-api" }}
+    - to: {{- toYaml $np.clickhouse.to | nindent 8 }}
+      ports:
+        {{- range $np.clickhouse.ports }}
+        - { port: {{ . }} }
+        {{- end }}
+    {{- end }}
+    {{- if $root.Values.otel.endpoint }}
+    - ports: [{ port: 4317 }]  # OTLP to the collector
+    {{- end }}
+{{- end }}
+{{- if .Values.topicsJob.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-topics
+  labels: {{- include "gei.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/name: topics }
+  policyTypes: [Egress]
+  egress:
+    - to: {{- toYaml .Values.networkPolicy.kafka.to | nindent 8 }}
+      ports:
+        {{- range .Values.networkPolicy.kafka.ports }}
+        - { port: {{ . }} }
+        {{- end }}
+{{- end }}
+{{- end }}

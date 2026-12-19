@@ -22,6 +22,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: docker build --build-arg CMD=ingest-api -t ingest-api:ci .
+      - run: for c in ingest-api sink query-api pager; do docker build --build-arg CMD=$c -t $c:ci . ; done
       - uses: aquasecurity/trivy-action@0.33.1
         with: { image-ref: ingest-api:ci, severity: "CRITICAL,HIGH", exit-code: "1", ignore-unfixed: true }
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+        with: { version: v4.3.3 }
+      - run: helm lint deploy/helm/go-event-ingest
+      - run: |
+          base=https://github.com/yannh/kubeconform/releases/download/v0.8.0
+          curl -sSLO $base/kubeconform-linux-amd64.tar.gz
+          curl -sSL $base/CHECKSUMS | grep ' kubeconform-linux-amd64.tar.gz$' | sha256sum -c -
+          tar xzf kubeconform-linux-amd64.tar.gz
+          helm template t deploy/helm/go-event-ingest | ./kubeconform -strict -summary
+  alerts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: make test-alerts

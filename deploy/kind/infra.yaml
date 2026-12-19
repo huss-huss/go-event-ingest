@@ -1,0 +1,90 @@
+# Local stand-ins for managed infrastructure (MSK, ClickHouse). Single
+# replica, no persistence guarantees: for the kind demo only.
+apiVersion: v1
+kind: Service
+metadata: { name: redpanda, labels: { app.kubernetes.io/name: redpanda } }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/name: redpanda }
+  ports: [{ name: kafka, port: 9092 }, { name: admin, port: 9644 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redpanda }
+spec:
+  serviceName: redpanda
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: redpanda } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: redpanda } }
+    spec:
+      containers:
+        - name: redpanda
+          image: redpandadata/redpanda:v26.3.2
+          args:
+            - redpanda
+            - start
+            - --mode=dev-container
+            - --smp=1
+            - --memory=1G
+            - --overprovisioned
+            - --kafka-addr=internal://0.0.0.0:9092
+            - --advertise-kafka-addr=internal://redpanda:9092
+          ports: [{ containerPort: 9092 }, { containerPort: 9644 }]
+          readinessProbe:
+            exec: { command: [rpk, cluster, health, --exit-when-healthy] }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 1200Mi }
+            limits: { memory: 1500Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: clickhouse, labels: { app.kubernetes.io/name: clickhouse } }
+spec:
+  selector: { app.kubernetes.io/name: clickhouse }
+  ports: [{ name: native, port: 9000 }, { name: http, port: 8123 }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: clickhouse-init }
+data:
+  01-reader.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    clickhouse client -u "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -n <<SQL
+    CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY '${CLICKHOUSE_READER_PASSWORD}' SETTINGS readonly = 2;
+    GRANT SELECT ON events.* TO reader;
+    SQL
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: clickhouse }
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: clickhouse } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: clickhouse } }
+    spec:
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:26.8.69.10-alpine
+          env:
+            - { name: CLICKHOUSE_DB, value: events }
+            - { name: CLICKHOUSE_USER, value: ingest }
+            - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1" }
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: go-event-ingest, key: CLICKHOUSE_PASSWORD } }
+            - name: CLICKHOUSE_READER_PASSWORD
+              valueFrom: { secretKeyRef: { name: go-event-ingest, key: CLICKHOUSE_READER_PASSWORD } }
+          ports: [{ containerPort: 9000 }, { containerPort: 8123 }]
+          readinessProbe:
+            httpGet: { path: /ping, port: 8123 }
+            periodSeconds: 5
+          volumeMounts: [{ name: init, mountPath: /docker-entrypoint-initdb.d }]
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 1Gi }
+      volumes: [{ name: init, configMap: { name: clickhouse-init, defaultMode: 0755 } }]

@@ -1,0 +1,4 @@
+# kind demo: small footprint, images loaded with `kind load`.
+image: { pullPolicy: Never }
+ingestApi: { hpa: { min: 2, max: 4 } }
+sink: { hpa: { min: 2, max: 4 } }

@@ -1,0 +1,104 @@
+# Infrastructure (Kafka/Redpanda, ClickHouse) is NOT part of this chart: on AWS it is
+# MSK + a managed/operated ClickHouse; on kind, deploy/kind/infra.yaml provides it.
+image:
+  repository: go-event-ingest   # images are <repository>/<component>:<tag>
+  tag: dev
+  pullPolicy: IfNotPresent
+
+kafka:
+  brokers: redpanda:9092
+  topic: events.v1
+  dlqTopic: events.dlq.v1
+clickhouse:
+  addr: clickhouse:9000
+  database: events
+  user: ingest
+  readerUser: reader
+
+# Secret created outside the chart (never in values or git). Keys:
+# TENANTS_JSON, CLICKHOUSE_PASSWORD, CLICKHOUSE_READER_PASSWORD
+existingSecret: go-event-ingest
+
+otel:
+  endpoint: ""            # e.g. http://otel-collector.observability:4317
+  sampleRatio: "0.01"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile: { type: RuntimeDefault }
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+
+networkPolicy:
+  enabled: true
+  # Namespace allowed to scrape metrics ports.
+  monitoringNamespace: monitoring
+  # Egress peers for dependencies (NetworkPolicy "to" entries + ports).
+  # kind: pods in this namespace. AWS: ipBlock CIDRs of the MSK/ClickHouse
+  # subnets and their ports (MSK IAM = 9098), e.g.
+  #   kafka: { to: [{ ipBlock: { cidr: 10.0.16.0/20 } }], ports: [9098] }
+  kafka:
+    to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: redpanda } } }]
+    ports: [9092]
+  clickhouse:
+    to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: clickhouse } } }]
+    ports: [9000]
+
+ingestApi:
+  enabled: true
+  replicas: 2
+  port: 8080
+  metricsPort: 9100
+  env:
+    MAX_INFLIGHT_EVENTS: "50000"
+    PUBLISH_TIMEOUT: 5s
+    PRODUCER_MAX_BUFFERED_MB: "64"
+    DRAIN_DELAY: 5s
+    SHUTDOWN_TIMEOUT: 20s
+    GOMEMLIMIT: 220MiB   # ~85% of the limit: GC works harder before the OOM killer acts
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 256Mi }   # no CPU limit: avoids CFS throttling on a latency-SLO path
+  hpa: { enabled: true, min: 2, max: 10, cpu: 70 }
+  pdb: { minAvailable: 1 }
+
+sink:
+  enabled: true
+  replicas: 2
+  port: 8081
+  env:
+    SINK_MAX_BATCH: "10000"
+    SINK_RETRY_BUDGET: 40s
+    GOMEMLIMIT: 220MiB
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 256Mi }
+  # Max = partition count: more consumers than partitions sit idle.
+  hpa: { enabled: true, min: 2, max: 12, cpu: 70 }
+  pdb: { minAvailable: 1 }
+
+queryApi:
+  enabled: true
+  replicas: 1
+  port: 8082
+  metricsPort: 9100
+  env:
+    QUERY_MAX_CONCURRENT: "8"
+    GOMEMLIMIT: 110MiB
+    DRAIN_DELAY: 5s
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 128Mi }
+  hpa: { enabled: false, min: 1, max: 4, cpu: 70 }
+  pdb: { minAvailable: 0 }
+
+topicsJob:
+  enabled: true
+  image: redpandadata/redpanda:v26.3.2
+  partitions: 12
+  replicationFactor: 1

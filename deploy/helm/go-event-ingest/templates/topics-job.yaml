@@ -1,0 +1,43 @@
+{{- if .Values.topicsJob.enabled }}
+# Creates topics before workloads start (idempotent). On MSK, topics are
+# managed in Terraform instead and this job is disabled.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-topics
+  labels:
+    {{- include "gei.labels" . | nindent 4 }}
+    app.kubernetes.io/name: topics
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/name: topics
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: rpk
+          image: {{ .Values.topicsJob.image }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env: [{ name: HOME, value: /tmp }]
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              B={{ .Values.kafka.brokers | quote }}
+              for t in {{ .Values.kafka.topic }}:{{ .Values.topicsJob.partitions }}:604800000 {{ .Values.kafka.dlqTopic }}:3:1209600000; do
+                IFS=: read -r name parts ret <<< "$t"
+                rpk -X brokers=$B topic create "$name" -p "$parts" -r {{ .Values.topicsJob.replicationFactor }} -c retention.ms="$ret" \
+                  || rpk -X brokers=$B topic describe "$name" >/dev/null
+              done
+      volumes: [{ name: tmp, emptyDir: {} }]
+{{- end }}

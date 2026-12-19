@@ -1,0 +1,156 @@
+{{- /* One Deployment, Service, HPA and PDB per component. */ -}}
+{{- $root := . -}}
+{{- $components := list
+      (dict "name" "ingest-api" "v" .Values.ingestApi "public" true)
+      (dict "name" "sink"       "v" .Values.sink      "public" false)
+      (dict "name" "query-api"  "v" .Values.queryApi  "public" true) -}}
+{{- range $c := $components }}
+{{- $v := $c.v }}
+{{- if $v.enabled }}
+{{- $ctx := dict "root" $root "name" $c.name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $c.name }}
+  labels: {{- include "gei.labels" $root | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $c.name }}
+  labels:
+    {{- include "gei.labels" $root | nindent 4 }}
+    {{- include "gei.selector" $ctx | nindent 4 }}
+spec:
+  {{- if not $v.hpa.enabled }}
+  replicas: {{ $v.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: {{- include "gei.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gei.labels" $root | nindent 8 }}
+        {{- include "gei.selector" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ ($v.metricsPort | default $v.port) | quote }}
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: {{ $c.name }}
+      automountServiceAccountToken: false
+      # > DRAIN_DELAY + SHUTDOWN_TIMEOUT so the app finishes its own drain.
+      terminationGracePeriodSeconds: 40
+      securityContext: {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "gei.selector" $ctx | nindent 14 }}
+      containers:
+        - name: {{ $c.name }}
+          image: {{ include "gei.image" $ctx }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          securityContext: {{- toYaml $root.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - { name: http, containerPort: {{ $v.port }} }
+            {{- if $v.metricsPort }}
+            - { name: metrics, containerPort: {{ $v.metricsPort }} }
+            {{- end }}
+          env:
+            - { name: HTTP_ADDR, value: ":{{ $v.port }}" }
+            {{- if $v.metricsPort }}
+            - { name: METRICS_ADDR, value: ":{{ $v.metricsPort }}" }
+            {{- end }}
+            - { name: KAFKA_BROKERS, value: {{ $root.Values.kafka.brokers | quote }} }
+            - { name: EVENTS_TOPIC, value: {{ $root.Values.kafka.topic | quote }} }
+            - { name: DLQ_TOPIC, value: {{ $root.Values.kafka.dlqTopic | quote }} }
+            - { name: CLICKHOUSE_ADDR, value: {{ $root.Values.clickhouse.addr | quote }} }
+            - { name: CLICKHOUSE_DB, value: {{ $root.Values.clickhouse.database | quote }} }
+            {{- if eq $c.name "query-api" }}
+            - { name: CLICKHOUSE_USER, value: {{ $root.Values.clickhouse.readerUser | quote }} }
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $root.Values.existingSecret }}, key: CLICKHOUSE_READER_PASSWORD } }
+            {{- else if eq $c.name "sink" }}
+            - { name: CLICKHOUSE_USER, value: {{ $root.Values.clickhouse.user | quote }} }
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $root.Values.existingSecret }}, key: CLICKHOUSE_PASSWORD } }
+            {{- end }}
+            {{- if $c.public }}
+            - name: TENANTS_JSON
+              valueFrom: { secretKeyRef: { name: {{ $root.Values.existingSecret }}, key: TENANTS_JSON } }
+            {{- end }}
+            {{- if $root.Values.otel.endpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $root.Values.otel.endpoint | quote }} }
+            - { name: OTEL_EXPORTER_OTLP_INSECURE, value: "true" }
+            - { name: OTEL_TRACES_SAMPLER, value: parentbased_traceidratio }
+            - { name: OTEL_TRACES_SAMPLER_ARG, value: {{ $root.Values.otel.sampleRatio | quote }} }
+            {{- end }}
+            {{- range $k, $val := $v.env }}
+            - { name: {{ $k }}, value: {{ $val | quote }} }
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources: {{- toYaml $v.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $c.name }}
+  labels: {{- include "gei.labels" $root | nindent 4 }}
+spec:
+  selector: {{- include "gei.selector" $ctx | nindent 4 }}
+  ports:
+    - { name: http, port: {{ $v.port }}, targetPort: http }
+    {{- if $v.metricsPort }}
+    - { name: metrics, port: {{ $v.metricsPort }}, targetPort: metrics }
+    {{- end }}
+{{- if $v.hpa.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $c.name }}
+  labels: {{- include "gei.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $c.name }} }
+  minReplicas: {{ $v.hpa.min }}
+  maxReplicas: {{ $v.hpa.max }}
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: {{ $v.hpa.cpu }} } }
+  behavior:
+    scaleDown: { stabilizationWindowSeconds: 300 }  # avoid flapping (and sink rebalances)
+{{- end }}
+{{- if gt (int $v.pdb.minAvailable) 0 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $c.name }}
+  labels: {{- include "gei.labels" $root | nindent 4 }}
+spec:
+  minAvailable: {{ $v.pdb.minAvailable }}
+  selector:
+    matchLabels: {{- include "gei.selector" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

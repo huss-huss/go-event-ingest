@@ -3,7 +3,7 @@ GO    ?= go
 IMG   ?= go-event-ingest
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
+.PHONY: kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
@@ -59,6 +59,19 @@ test-alerts: ## validate + unit-test alert rules and Alertmanager config (promto
 
 pages: ## show notifications received by the local pager (PagerDuty stand-in)
 	@curl -s -H "Authorization: Bearer $$(cat deploy/compose/.secrets/pager-token)" localhost:8090/v1/notifications | python3 -m json.tool
+
+kind-up: ## kind cluster + infra + Helm chart + end-to-end check (keeps the cluster)
+	scripts/kind-e2e.sh --keep
+
+kind-e2e: ## same as kind-up, then deletes the cluster
+	scripts/kind-e2e.sh
+
+kind-down: ## delete the kind cluster
+	kind delete cluster --name ingest
+
+helm-lint: ## helm lint + kubeconform on the rendered chart
+	helm lint deploy/helm/go-event-ingest
+	helm template t deploy/helm/go-event-ingest | kubeconform -strict -summary
 
 clean:
 	rm -rf bin coverage.out
