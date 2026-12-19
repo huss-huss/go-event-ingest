@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/huss-huss/go-event-ingest/internal/admission"
 	"github.com/huss-huss/go-event-ingest/internal/api"
 	"github.com/huss-huss/go-event-ingest/internal/auth"
@@ -22,6 +25,7 @@ import (
 	"github.com/huss-huss/go-event-ingest/internal/producer"
 	"github.com/huss-huss/go-event-ingest/internal/ratelimit"
 	"github.com/huss-huss/go-event-ingest/internal/server"
+	"github.com/huss-huss/go-event-ingest/internal/telemetry"
 )
 
 func main() {
@@ -46,6 +50,7 @@ func run(log *slog.Logger) error {
 	linger := env.Duration("PRODUCER_LINGER", 5*time.Millisecond)
 	publishTimeout := env.Duration("PUBLISH_TIMEOUT", 5*time.Second)
 	bufferedMB := env.Int("PRODUCER_MAX_BUFFERED_MB", 64) // keep well under the container memory limit
+	metricsAddr := env.String("METRICS_ADDR", ":9100")
 	if err := env.Err(); err != nil {
 		return err
 	}
@@ -69,6 +74,15 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	tp, stopTracing, err := telemetry.Tracing(ctx, "ingest-api")
+	if err != nil {
+		return fmt.Errorf("tracing: %w", err)
+	}
+	defer func() { _ = stopTracing(context.WithoutCancel(ctx)) }()
+	reg := telemetry.NewRegistry()
+	httpm := telemetry.NewHTTPMetrics(reg)
+	m := newIngestMetrics(reg)
+
 	hc := health.New(2 * time.Second)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", hc.Live)
@@ -76,7 +90,7 @@ func run(log *slog.Logger) error {
 	prod, err := producer.New(producer.Config{
 		Brokers: strings.Split(brokers, ","), Topic: topic, Linger: linger,
 		PublishTimeout: publishTimeout, MaxBuffered: int(maxInFlight) * 2, MaxBufferedMB: bufferedMB, RetryAfter: retryAfter,
-	})
+	}, telemetry.KafkaHooks(reg, tp))
 	if err != nil {
 		return err
 	}
@@ -91,13 +105,28 @@ func run(log *slog.Logger) error {
 	hc.Add("kafka", health.UntilFirstSuccess(prod.Ping))
 
 	adm := admission.New(prod, maxInFlight, admitWait, retryAfter, nil)
+	m.admission(reg, adm)
 	limited := ratelimit.New(adm, tenants, nil)
 	mux.Handle("POST /v1/events", authn.Middleware(&api.Handler{
-		Log: log, Pub: limited, Limits: event.DefaultLimits, Now: time.Now,
+		Log: log, Pub: limited, Limits: event.DefaultLimits, Now: time.Now, Observe: m.observe,
 	}))
+	handler := otelhttp.NewHandler(httpm.Wrap(mux), "ingest-api",
+		otelhttp.WithFilter(func(r *http.Request) bool { return r.URL.Path == "/v1/events" }),
+		otelhttp.WithTracerProvider(tp))
 
-	return server.Run(ctx, log, mux, server.Options{
-		Addr: addr, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
-		DrainDelay: drainDelay, ShutdownTimeout: shutdownTimeout, OnDrain: hc.SetDraining,
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return server.Run(gctx, log, handler, server.Options{
+			Addr: addr, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
+			DrainDelay: drainDelay, ShutdownTimeout: shutdownTimeout, OnDrain: hc.SetDraining,
+		})
 	})
+	g.Go(func() error {
+		// Metrics stay up until the main server has drained (scrapes see the drain).
+		return server.Run(gctx, log, telemetry.AdminMux(reg), server.Options{
+			Addr: metricsAddr, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second,
+			DrainDelay: drainDelay, ShutdownTimeout: 5 * time.Second,
+		})
+	})
+	return g.Wait()
 }

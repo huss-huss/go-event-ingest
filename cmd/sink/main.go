@@ -19,6 +19,7 @@ import (
 	"github.com/huss-huss/go-event-ingest/internal/consumer"
 	"github.com/huss-huss/go-event-ingest/internal/health"
 	"github.com/huss-huss/go-event-ingest/internal/server"
+	"github.com/huss-huss/go-event-ingest/internal/telemetry"
 )
 
 func main() {
@@ -68,7 +69,15 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	c, err := consumer.New(ccfg, store, log, consumer.Hooks{})
+	tp, stopTracing, err := telemetry.Tracing(ctx, "sink")
+	if err != nil {
+		return fmt.Errorf("tracing: %w", err)
+	}
+	defer func() { _ = stopTracing(context.WithoutCancel(ctx)) }()
+	reg := telemetry.NewRegistry()
+	m := newSinkMetrics(reg)
+
+	c, err := consumer.New(ccfg, store, log, m.hooks(), telemetry.KafkaHooks(reg, tp))
 	if err != nil {
 		return err
 	}
@@ -79,9 +88,14 @@ func run(log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", hc.Live)
 	mux.HandleFunc("GET /readyz", hc.Ready)
+	mux.Handle("GET /metrics", telemetry.MetricsHandler(reg)) // sink has no public traffic: one port
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return c.Run(gctx) })
+	g.Go(func() error {
+		m.pollLag(gctx, c.Client(), ccfg.Group, ccfg.Topic, 10*time.Second, log)
+		return nil
+	})
 	g.Go(func() error {
 		return server.Run(gctx, log, mux, server.Options{Addr: addr, ReadTimeout: 5 * time.Second,
 			WriteTimeout: 5 * time.Second, ShutdownTimeout: 5 * time.Second, OnDrain: hc.SetDraining})

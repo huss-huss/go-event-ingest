@@ -46,5 +46,8 @@ images: ## build container images
 apikey: ## generate a random API key and its SHA-256 for TENANTS_JSON
 	@k=$$(openssl rand -hex 24); echo "key:        $$k"; echo "key_sha256: $$(printf %s $$k | shasum -a 256 | cut -c1-64)"
 
+dashboards: ## regenerate Grafana dashboards from code
+	python3 deploy/grafana/gen_dashboards.py
+
 clean:
 	rm -rf bin coverage.out

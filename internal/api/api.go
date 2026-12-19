@@ -36,6 +36,15 @@ type Handler struct {
 	Pub    Publisher
 	Limits event.Limits
 	Now    func() time.Time
+	// Observe, if set, is called once per outcome with the number of events:
+	// outcome is accepted, rejected (invalid), rate_limited, overloaded or failed.
+	Observe func(tenantID, outcome string, n int)
+}
+
+func (h *Handler) observe(tid, outcome string, n int) {
+	if h.Observe != nil && n > 0 {
+		h.Observe(tid, outcome, n)
+	}
 }
 
 // ServeHTTP decodes, validates and publishes one batch.
@@ -86,14 +95,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	now := h.Now()
 	valid, rejected := event.Split(batch, h.Limits, now)
+	h.observe(tid, "rejected", len(rejected))
 	if len(valid) == 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, Response{Rejected: rejected})
 		return
 	}
 	if err := h.Pub.Publish(r.Context(), tid, now, valid); err != nil {
+		h.observe(tid, outcomeOf(err), len(valid))
 		writePublishError(w, h.Log, err)
 		return
 	}
+	h.observe(tid, "accepted", len(valid))
 	writeJSON(w, http.StatusAccepted, Response{Accepted: len(valid), Rejected: rejected})
 }
 
@@ -127,6 +139,20 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 }
 
 var errBodyTooLarge = errors.New("body too large")
+
+func outcomeOf(err error) string {
+	var oe *OverloadError
+	switch {
+	case errors.As(err, &oe) && oe.Status == http.StatusTooManyRequests:
+		return "rate_limited"
+	case errors.As(err, &oe):
+		return "overloaded"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "failed"
+	}
+}
 
 func writePublishError(w http.ResponseWriter, log *slog.Logger, err error) {
 	var oe *OverloadError

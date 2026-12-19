@@ -89,7 +89,9 @@ func TestHandler(t *testing.T) {
 			if tt.limits != nil {
 				l = *tt.limits
 			}
-			h := &Handler{Log: slog.New(slog.DiscardHandler), Pub: pub, Limits: l, Now: func() time.Time { return now }}
+			outcomes := map[string]int{}
+			h := &Handler{Log: slog.New(slog.DiscardHandler), Pub: pub, Limits: l, Now: func() time.Time { return now },
+				Observe: func(_, o string, n int) { outcomes[o] += n }}
 			req := httptest.NewRequest(http.MethodPost, "/v1/events", bytes.NewReader(tt.body))
 			ct := tt.ctype
 			if ct == "" {
@@ -112,6 +114,12 @@ func TestHandler(t *testing.T) {
 			}
 			if pub.n != tt.published {
 				t.Fatalf("published %d, want %d", pub.n, tt.published)
+			}
+			if outcomes["accepted"] != tt.published {
+				t.Fatalf("observed accepted %d, want %d (%v)", outcomes["accepted"], tt.published, outcomes)
+			}
+			if tt.want == 429 && outcomes["rate_limited"] != 1 || tt.want == 503 && outcomes["overloaded"] != 1 {
+				t.Fatalf("outcomes %v", outcomes)
 			}
 		})
 	}

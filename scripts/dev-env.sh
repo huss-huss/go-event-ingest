@@ -17,6 +17,9 @@ TENANTS_JSON=[{"id":"acme","key_sha256":"$(hash "$ka")","events_per_sec":20000,"
 ENV
 echo "added tenants to .env, keys in .dev-keys"
 fi
+if ! grep -q "^GRAFANA_ADMIN_PASSWORD=" .env; then
+  echo "GRAFANA_ADMIN_PASSWORD=$(gen)" >> .env
+fi
 if ! grep -q "^CLICKHOUSE_READER_PASSWORD=" .env; then
   echo "CLICKHOUSE_READER_PASSWORD=$(gen)" >> .env
 fi

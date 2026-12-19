@@ -14,12 +14,15 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/huss-huss/go-event-ingest/internal/auth"
 	"github.com/huss-huss/go-event-ingest/internal/chsink"
 	"github.com/huss-huss/go-event-ingest/internal/config"
 	"github.com/huss-huss/go-event-ingest/internal/health"
 	"github.com/huss-huss/go-event-ingest/internal/query"
 	"github.com/huss-huss/go-event-ingest/internal/server"
+	"github.com/huss-huss/go-event-ingest/internal/telemetry"
 )
 
 func main() {
@@ -44,6 +47,8 @@ func run(log *slog.Logger) error {
 	qps := env.Float("QUERY_RPS_PER_TENANT", 5)
 	qburst := env.Int("QUERY_BURST_PER_TENANT", 20)
 	maxConc := env.Int("QUERY_MAX_CONCURRENT", 8)
+	metricsAddr := env.String("METRICS_ADDR", ":9100")
+	drainDelay := env.Duration("DRAIN_DELAY", 5*time.Second)
 	if err := env.Err(); err != nil {
 		return err
 	}
@@ -78,7 +83,17 @@ func run(log *slog.Logger) error {
 		return authn.Middleware(guarded)
 	})
 
-	return server.Run(ctx, log, mux, server.Options{Addr: addr, ReadTimeout: 5 * time.Second,
-		WriteTimeout: queryTimeout + 5*time.Second, IdleTimeout: 60 * time.Second,
-		DrainDelay: env.Duration("DRAIN_DELAY", 5*time.Second), ShutdownTimeout: 15 * time.Second, OnDrain: hc.SetDraining})
+	reg := telemetry.NewRegistry()
+	handler := telemetry.NewHTTPMetrics(reg).Wrap(mux)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return server.Run(gctx, log, handler, server.Options{Addr: addr, ReadTimeout: 5 * time.Second,
+			WriteTimeout: queryTimeout + 5*time.Second, IdleTimeout: 60 * time.Second,
+			DrainDelay: drainDelay, ShutdownTimeout: 15 * time.Second, OnDrain: hc.SetDraining})
+	})
+	g.Go(func() error {
+		return server.Run(gctx, log, telemetry.AdminMux(reg), server.Options{Addr: metricsAddr,
+			ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, DrainDelay: drainDelay, ShutdownTimeout: 5 * time.Second})
+	})
+	return g.Wait()
 }

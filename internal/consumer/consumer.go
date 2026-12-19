@@ -37,6 +37,7 @@ type Hooks struct {
 	Batch     func(records int, took time.Duration) // a batch was written and committed
 	Poison    func(n int)                           // records sent to the DLQ
 	WriteFail func(err error)                       // a write attempt failed (will retry)
+	Written   func(rows []record.Record)            // rows committed (for end-to-end latency)
 }
 
 // Config holds consumer settings.
@@ -183,6 +184,9 @@ func (c *Consumer) process(ctx context.Context, recs []*kgo.Record) error {
 	}
 	if c.hooks.Batch != nil {
 		c.hooks.Batch(len(recs), time.Since(start))
+	}
+	if c.hooks.Written != nil {
+		c.hooks.Written(good)
 	}
 	return nil
 }
