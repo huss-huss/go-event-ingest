@@ -7,6 +7,7 @@ image:
 
 kafka:
   brokers: redpanda:9092
+  saslMechanism: none   # aws-msk-iam on AWS (brokers = terraform output msk_bootstrap_brokers_iam)
   topic: events.v1
   dlqTopic: events.dlq.v1
 clickhouse:
@@ -48,6 +49,8 @@ networkPolicy:
   clickhouse:
     to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: clickhouse } } }]
     ports: [9000]
+  # With kafka.saslMechanism=aws-msk-iam, Kafka clients also get egress to the
+  # EKS Pod Identity agent (169.254.170.23:80) to fetch AWS credentials.
 
 ingestApi:
   enabled: true
@@ -99,6 +102,5 @@ queryApi:
 
 topicsJob:
   enabled: true
-  image: redpandadata/redpanda:v26.3.2
   partitions: 12
-  replicationFactor: 1
+  replicationFactor: 3   # kind overrides to 1 (single broker)

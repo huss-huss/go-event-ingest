@@ -40,6 +40,10 @@ spec:
         - { port: {{ . }} }
         {{- end }}
     {{- end }}
+    {{- if and (ne $name "query-api") (eq $root.Values.kafka.saslMechanism "aws-msk-iam") }}
+    - to: [{ ipBlock: { cidr: 169.254.170.23/32 } }, { ipBlock: { cidr: fd00:ec2::23/128 } }]
+      ports: [{ port: 80 }]  # EKS Pod Identity agent (AWS credentials for MSK IAM)
+    {{- end }}
     {{- if ne $name "ingest-api" }}
     - to: {{- toYaml $np.clickhouse.to | nindent 8 }}
       ports:
@@ -68,5 +72,9 @@ spec:
         {{- range .Values.networkPolicy.kafka.ports }}
         - { port: {{ . }} }
         {{- end }}
+    {{- if eq .Values.kafka.saslMechanism "aws-msk-iam" }}
+    - to: [{ ipBlock: { cidr: 169.254.170.23/32 } }, { ipBlock: { cidr: fd00:ec2::23/128 } }]
+      ports: [{ port: 80 }]
+    {{- end }}
 {{- end }}
 {{- end }}

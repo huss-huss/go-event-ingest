@@ -22,6 +22,7 @@ import (
 	"github.com/huss-huss/go-event-ingest/internal/config"
 	"github.com/huss-huss/go-event-ingest/internal/event"
 	"github.com/huss-huss/go-event-ingest/internal/health"
+	"github.com/huss-huss/go-event-ingest/internal/kafkaauth"
 	"github.com/huss-huss/go-event-ingest/internal/producer"
 	"github.com/huss-huss/go-event-ingest/internal/ratelimit"
 	"github.com/huss-huss/go-event-ingest/internal/server"
@@ -51,6 +52,7 @@ func run(log *slog.Logger) error {
 	publishTimeout := env.Duration("PUBLISH_TIMEOUT", 5*time.Second)
 	bufferedMB := env.Int("PRODUCER_MAX_BUFFERED_MB", 64) // keep well under the container memory limit
 	metricsAddr := env.String("METRICS_ADDR", ":9100")
+	saslMech := env.String("KAFKA_SASL_MECHANISM", "none") // aws-msk-iam on AWS
 	if err := env.Err(); err != nil {
 		return err
 	}
@@ -87,10 +89,14 @@ func run(log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", hc.Live)
 	mux.HandleFunc("GET /readyz", hc.Ready)
+	authOpts, err := kafkaauth.Opts(ctx, saslMech)
+	if err != nil {
+		return err
+	}
 	prod, err := producer.New(producer.Config{
 		Brokers: strings.Split(brokers, ","), Topic: topic, Linger: linger,
 		PublishTimeout: publishTimeout, MaxBuffered: int(maxInFlight) * 2, MaxBufferedMB: bufferedMB, RetryAfter: retryAfter,
-	}, telemetry.KafkaHooks(reg, tp))
+	}, append(authOpts, telemetry.KafkaHooks(reg, tp))...)
 	if err != nil {
 		return err
 	}

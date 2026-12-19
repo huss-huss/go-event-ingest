@@ -25,7 +25,7 @@ fi
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 
 log "building and loading images"
-for c in ingest-api sink query-api; do
+for c in ingest-api sink query-api topics; do
   docker build -q --build-arg CMD=$c -t go-event-ingest/$c:dev . >/dev/null
   kind load docker-image --name "$CLUSTER" go-event-ingest/$c:dev >/dev/null
 done

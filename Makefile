@@ -3,7 +3,7 @@ GO    ?= go
 IMG   ?= go-event-ingest
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: load drills kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
+.PHONY: tf-check load drills kind-up kind-e2e kind-down helm-lint apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
@@ -41,7 +41,7 @@ logs: ## tail stack logs
 	$(COMPOSE) logs -f --tail=50
 
 images: ## build container images
-	for c in ingest-api sink query-api pager; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
+	for c in ingest-api sink query-api pager topics; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
 
 apikey: ## generate a random API key and its SHA-256 for TENANTS_JSON
 	@k=$$(openssl rand -hex 24); echo "key:        $$k"; echo "key_sha256: $$(printf %s $$k | shasum -a 256 | cut -c1-64)"
@@ -65,6 +65,12 @@ load: ## k6 load test (RATE req/s x BATCH events for DURATION)
 
 drills: ## failure drills with a zero-loss check (DRILL=broker|clickhouse|sink|noisy-tenant|all)
 	scripts/drills.sh $${DRILL:-all}
+
+tf-check: ## terraform fmt/validate/tflint/checkov/test (no AWS account, nothing applied)
+	cd terraform && terraform fmt -recursive -check && terraform init -backend=false -input=false >/dev/null && terraform validate
+	cd terraform && tflint --init >/dev/null && tflint
+	cd terraform && checkov -d . --framework terraform --quiet --compact --skip-path .terraform
+	cd terraform && terraform test
 
 kind-up: ## kind cluster + infra + Helm chart + end-to-end check (keeps the cluster)
 	scripts/kind-e2e.sh --keep

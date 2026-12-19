@@ -70,6 +70,7 @@ spec:
             - { name: METRICS_ADDR, value: ":{{ $v.metricsPort }}" }
             {{- end }}
             - { name: KAFKA_BROKERS, value: {{ $root.Values.kafka.brokers | quote }} }
+            - { name: KAFKA_SASL_MECHANISM, value: {{ $root.Values.kafka.saslMechanism | quote }} }
             - { name: EVENTS_TOPIC, value: {{ $root.Values.kafka.topic | quote }} }
             - { name: DLQ_TOPIC, value: {{ $root.Values.kafka.dlqTopic | quote }} }
             - { name: CLICKHOUSE_ADDR, value: {{ $root.Values.clickhouse.addr | quote }} }

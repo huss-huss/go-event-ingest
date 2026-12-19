@@ -1,6 +1,16 @@
 {{- if .Values.topicsJob.enabled }}
-# Creates topics before workloads start (idempotent). On MSK, topics are
-# managed in Terraform instead and this job is disabled.
+# Creates topics before workloads start (idempotent), with the same Kafka auth
+# as the services (plaintext locally, TLS + IAM on MSK).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: topics
+  labels: {{- include "gei.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+automountServiceAccountToken: false
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -21,23 +31,22 @@ spec:
         app.kubernetes.io/name: topics
     spec:
       restartPolicy: OnFailure
+      serviceAccountName: topics
       automountServiceAccountToken: false
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
-        - name: rpk
-          image: {{ .Values.topicsJob.image }}
+        - name: topics
+          image: {{ include "gei.image" (dict "root" . "name" "topics") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
-          env: [{ name: HOME, value: /tmp }]
-          volumeMounts: [{ name: tmp, mountPath: /tmp }]
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -e
-              B={{ .Values.kafka.brokers | quote }}
-              for t in {{ .Values.kafka.topic }}:{{ .Values.topicsJob.partitions }}:604800000 {{ .Values.kafka.dlqTopic }}:3:1209600000; do
-                IFS=: read -r name parts ret <<< "$t"
-                rpk -X brokers=$B topic create "$name" -p "$parts" -r {{ .Values.topicsJob.replicationFactor }} -c retention.ms="$ret" \
-                  || rpk -X brokers=$B topic describe "$name" >/dev/null
-              done
-      volumes: [{ name: tmp, emptyDir: {} }]
+          env:
+            - { name: KAFKA_BROKERS, value: {{ .Values.kafka.brokers | quote }} }
+            - { name: KAFKA_SASL_MECHANISM, value: {{ .Values.kafka.saslMechanism | quote }} }
+            - { name: EVENTS_TOPIC, value: {{ .Values.kafka.topic | quote }} }
+            - { name: DLQ_TOPIC, value: {{ .Values.kafka.dlqTopic | quote }} }
+            - { name: EVENTS_PARTITIONS, value: {{ .Values.topicsJob.partitions | quote }} }
+            - { name: REPLICATION_FACTOR, value: {{ .Values.topicsJob.replicationFactor | quote }} }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
 {{- end }}

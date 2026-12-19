@@ -18,6 +18,7 @@ import (
 	"github.com/huss-huss/go-event-ingest/internal/config"
 	"github.com/huss-huss/go-event-ingest/internal/consumer"
 	"github.com/huss-huss/go-event-ingest/internal/health"
+	"github.com/huss-huss/go-event-ingest/internal/kafkaauth"
 	"github.com/huss-huss/go-event-ingest/internal/server"
 	"github.com/huss-huss/go-event-ingest/internal/telemetry"
 )
@@ -34,6 +35,7 @@ func run(log *slog.Logger) error {
 	env := config.FromOS()
 	addr := env.String("HTTP_ADDR", ":8081")
 	brokers := env.String("KAFKA_BROKERS", "localhost:19092")
+	saslMech := env.String("KAFKA_SASL_MECHANISM", "none") // aws-msk-iam on AWS
 	ccfg := consumer.Config{
 		Brokers:        strings.Split(brokers, ","),
 		Topic:          env.String("EVENTS_TOPIC", "events.v1"),
@@ -77,7 +79,11 @@ func run(log *slog.Logger) error {
 	reg := telemetry.NewRegistry()
 	m := newSinkMetrics(reg)
 
-	c, err := consumer.New(ccfg, store, log, m.hooks(), telemetry.KafkaHooks(reg, tp))
+	authOpts, err := kafkaauth.Opts(ctx, saslMech)
+	if err != nil {
+		return err
+	}
+	c, err := consumer.New(ccfg, store, log, m.hooks(), append(authOpts, telemetry.KafkaHooks(reg, tp))...)
 	if err != nil {
 		return err
 	}
