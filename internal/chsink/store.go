@@ -163,3 +163,27 @@ func isPermanent(err error) bool {
 	}
 	return !transientCodes[ex.Code]
 }
+
+// OpenRetry calls Open until it succeeds, attempts run out or ctx ends: in
+// compose/Kubernetes ClickHouse may come up after the service.
+func OpenRetry(ctx context.Context, cfg Config, attempts int, wait time.Duration, onRetry func(int, error)) (*Store, error) {
+	for attempt := 1; ; attempt++ {
+		octx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		s, err := Open(octx, cfg)
+		cancel()
+		if err == nil {
+			return s, nil
+		}
+		if attempt >= attempts || ctx.Err() != nil {
+			return nil, err
+		}
+		if onRetry != nil {
+			onRetry(attempt, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}

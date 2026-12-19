@@ -57,25 +57,11 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Retry the initial connect: in compose/k8s ClickHouse may start after us.
-	var store *chsink.Store
-	for attempt := 1; ; attempt++ {
-		var err error
-		octx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		store, err = chsink.Open(octx, chcfg)
-		cancel()
-		if err == nil {
-			break
-		}
-		if attempt == 30 || ctx.Err() != nil {
-			return fmt.Errorf("clickhouse: %w", err)
-		}
-		log.Warn("clickhouse not ready, retrying", "attempt", attempt, "err", err)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(2 * time.Second):
-		}
+	store, err := chsink.OpenRetry(ctx, chcfg, 30, 2*time.Second, func(n int, err error) {
+		log.Warn("clickhouse not ready, retrying", "attempt", n, "err", err)
+	})
+	if err != nil {
+		return fmt.Errorf("clickhouse: %w", err)
 	}
 	defer func() { _ = store.Close() }()
 	if err := store.Migrate(ctx); err != nil {

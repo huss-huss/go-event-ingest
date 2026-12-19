@@ -41,7 +41,7 @@ logs: ## tail stack logs
 	$(COMPOSE) logs -f --tail=50
 
 images: ## build container images
-	for c in ingest-api sink; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
+	for c in ingest-api sink query-api; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
 
 apikey: ## generate a random API key and its SHA-256 for TENANTS_JSON
 	@k=$$(openssl rand -hex 24); echo "key:        $$k"; echo "key_sha256: $$(printf %s $$k | shasum -a 256 | cut -c1-64)"
