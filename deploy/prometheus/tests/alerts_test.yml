@@ -1,0 +1,76 @@
+# promtool unit tests for the alert rules: `make test-alerts`.
+rule_files: [../rules/slo.yml]
+evaluation_interval: 1m
+tests:
+  # 10% of requests fail for an hour: fast-burn page (>14.4 x 0.1% = 1.44%).
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="ingest-api",route="POST /v1/events",code="202"}'
+        values: '0+900x70'
+      - series: 'http_requests_total{job="ingest-api",route="POST /v1/events",code="503"}'
+        values: '0+100x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SLOAvailabilityBudgetBurnFast1h
+        exp_alerts:
+          - exp_labels: { severity: page, slo: availability }
+            exp_annotations:
+              summary: "availability SLO burning error budget at >= 14.4x (1h/5m windows)"
+              description: "SLO: 99.9% of ingest requests succeed (5xx incl. 503 backpressure count as bad; 429 is the tenant's limit, not ours). Error ratio 1h: 10%."
+              runbook_url: https://github.com/huss-huss/go-event-ingest/blob/main/docs/runbooks/slo-availability.md
+
+  # 0.05% errors: inside budget, no page.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="ingest-api",route="POST /v1/events",code="202"}'
+        values: '0+9995x70'
+      - series: 'http_requests_total{job="ingest-api",route="POST /v1/events",code="500"}'
+        values: '0+5x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SLOAvailabilityBudgetBurnFast1h
+        exp_alerts: []
+
+  # Errors stopped 10 minutes ago: the 5m short window lets the page resolve
+  # even though the 1h window is still over the threshold.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="ingest-api",route="POST /v1/events",code="202"}'
+        values: '0+900x70'
+      - series: 'http_requests_total{job="ingest-api",route="POST /v1/events",code="503"}'
+        values: '0+100x55 5500x15'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: SLOAvailabilityBudgetBurnFast1h
+        exp_alerts: []
+
+  # Freshness: half the events take > 60 s.
+  - interval: 1m
+    input_series:
+      - series: 'sink_event_freshness_seconds_bucket{job="sink",le="60.0"}'
+        values: '0+50x70'
+      - series: 'sink_event_freshness_seconds_count{job="sink"}'
+        values: '0+100x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SLOFreshnessBudgetBurnFast1h
+        exp_alerts:
+          - exp_labels: { severity: page, slo: freshness }
+            exp_annotations:
+              summary: "freshness SLO burning error budget at >= 14.4x (1h/5m windows)"
+              description: "SLO: 99% of events are queryable in ClickHouse within 60 s of receipt. Error ratio 1h: 50%."
+              runbook_url: https://github.com/huss-huss/go-event-ingest/blob/main/docs/runbooks/slo-freshness.md
+
+  # Lag counted once even when 3 sink replicas export the same partition.
+  - interval: 1m
+    input_series:
+      - series: 'sink_consumer_lag_records{instance="a",partition="0"}'
+        values: '60000x20'
+      - series: 'sink_consumer_lag_records{instance="b",partition="0"}'
+        values: '60000x20'
+      - series: 'sink_consumer_lag_records{instance="c",partition="0"}'
+        values: '60000x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ConsumerLagHigh
+        exp_alerts: []

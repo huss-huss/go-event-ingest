@@ -3,7 +3,7 @@ GO    ?= go
 IMG   ?= go-event-ingest
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: apikey help build test test-integration lint vet fmt cover up down logs images clean
+.PHONY: apikey pages dashboards test-alerts help build test test-integration lint vet fmt cover up down logs images clean
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
@@ -41,13 +41,24 @@ logs: ## tail stack logs
 	$(COMPOSE) logs -f --tail=50
 
 images: ## build container images
-	for c in ingest-api sink query-api; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
+	for c in ingest-api sink query-api pager; do docker build --build-arg CMD=$$c -t $(IMG)/$$c:dev . || exit 1; done
 
 apikey: ## generate a random API key and its SHA-256 for TENANTS_JSON
 	@k=$$(openssl rand -hex 24); echo "key:        $$k"; echo "key_sha256: $$(printf %s $$k | shasum -a 256 | cut -c1-64)"
 
 dashboards: ## regenerate Grafana dashboards from code
 	python3 deploy/grafana/gen_dashboards.py
+
+PROM_IMG := prom/prometheus:v3.17.0
+AM_IMG   := prom/alertmanager:v0.35.1
+test-alerts: ## validate + unit-test alert rules and Alertmanager config (promtool/amtool)
+	python3 deploy/prometheus/gen_rules.py >/dev/null
+	docker run --rm -v "$(CURDIR)/deploy/prometheus:/p:ro" --entrypoint promtool $(PROM_IMG) check rules /p/rules/slo.yml
+	docker run --rm -v "$(CURDIR)/deploy/prometheus:/p:ro" -w /p/tests --entrypoint promtool $(PROM_IMG) test rules alerts_test.yml
+	docker run --rm -v "$(CURDIR)/deploy/alertmanager:/a:ro" --entrypoint amtool $(AM_IMG) check-config /a/alertmanager.yml
+
+pages: ## show notifications received by the local pager (PagerDuty stand-in)
+	@curl -s -H "Authorization: Bearer $$(cat deploy/compose/.secrets/pager-token)" localhost:8090/v1/notifications | python3 -m json.tool
 
 clean:
 	rm -rf bin coverage.out

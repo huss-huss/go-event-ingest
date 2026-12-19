@@ -1,0 +1,38 @@
+# PagerDuty-style routing. severity=page wakes someone up; severity=ticket
+# goes to a queue for working hours. The local "pager" service stands in for
+# PagerDuty (swap the receivers for pagerduty_configs in production).
+global:
+  resolve_timeout: 5m
+route:
+  receiver: ticket
+  group_by: [alertname, slo]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="page"]
+      receiver: page
+      group_wait: 10s
+      repeat_interval: 1h
+    - matchers: [severity="ticket"]
+      receiver: ticket
+receivers:
+  - name: page
+    webhook_configs:
+      - url: http://pager:8090/v1/page
+        send_resolved: true
+        http_config:
+          authorization: { type: Bearer, credentials_file: /etc/alertmanager/pager-token }
+  - name: ticket
+    webhook_configs:
+      - url: http://pager:8090/v1/ticket
+        send_resolved: true
+        http_config:
+          authorization: { type: Bearer, credentials_file: /etc/alertmanager/pager-token }
+inhibit_rules:
+  # A page for an SLO makes the ticket for the same SLO redundant.
+  # slo=~".+" on both sides: a missing label counts as equal "" otherwise, and
+  # any page would silence every unrelated symptom ticket.
+  - source_matchers: [severity="page", slo=~".+"]
+    target_matchers: [severity="ticket", slo=~".+"]
+    equal: [slo]

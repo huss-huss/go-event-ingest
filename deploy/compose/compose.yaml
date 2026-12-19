@@ -119,3 +119,20 @@ services:
       - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["127.0.0.1:3000:3000"]
     mem_limit: 256m
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ../alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./.secrets/pager-token:/etc/alertmanager/pager-token:ro
+    ports: ["127.0.0.1:9093:9093"]
+    mem_limit: 128m
+
+  # PagerDuty stand-in: `make pages` lists received notifications
+  pager:
+    build: { context: ../.., args: { CMD: pager } }
+    environment: { PAGER_TOKEN_FILE: /etc/pager/token }
+    volumes: ["./.secrets/pager-token:/etc/pager/token:ro"]
+    ports: ["127.0.0.1:8090:8090"]
+    mem_limit: 64m

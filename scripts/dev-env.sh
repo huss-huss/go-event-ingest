@@ -17,6 +17,11 @@ TENANTS_JSON=[{"id":"acme","key_sha256":"$(hash "$ka")","events_per_sec":20000,"
 ENV
 echo "added tenants to .env, keys in .dev-keys"
 fi
+mkdir -p deploy/compose/.secrets
+if [[ ! -s deploy/compose/.secrets/pager-token ]]; then
+  (umask 077; gen > deploy/compose/.secrets/pager-token)
+  chmod 644 deploy/compose/.secrets/pager-token # read by non-root containers; dir is gitignored
+fi
 if ! grep -q "^GRAFANA_ADMIN_PASSWORD=" .env; then
   echo "GRAFANA_ADMIN_PASSWORD=$(gen)" >> .env
 fi
