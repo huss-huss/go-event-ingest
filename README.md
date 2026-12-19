@@ -12,6 +12,10 @@ down, ClickHouse down, frozen consumer, noisy tenant) loses **zero** acknowledge
 > All events are synthetic. Everything below ran locally (docker compose, kind) except the AWS
 > Terraform, which is validated and tested but **not applied**. See [what ran where](#what-ran-where).
 
+![make demo: partial acceptance, 401, analytics, ClickHouse outage, noisy-tenant 429, broker-down 503](docs/demo.gif)
+
+*Real recording of `make demo` (terminal only, sped up 1.5x). The live version also shows Grafana; see [docs/DEMO.md](docs/DEMO.md).*
+
 ## Architecture
 
 ```mermaid

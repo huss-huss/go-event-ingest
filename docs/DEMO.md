@@ -25,4 +25,4 @@ Show the restricted securityContext with `kubectl -n ingest get deploy ingest-ap
 
 **Recording a GIF for the README:** with a screen recorder (for example macOS Cmd+Shift+5), capture
 steps 4-6 in Grafana at 1280×720 and convert with `ffmpeg -i demo.mov -vf "fps=8,scale=960:-1" docs/demo.gif`.
-*(Not yet recorded.)*
+The README GIF ([demo.gif](demo.gif)) is a terminal recording of `make demo`, made with asciinema and agg.
